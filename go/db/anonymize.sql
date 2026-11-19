@@ -53,6 +53,10 @@ UPDATE oauth_applications
 SET secret = '',
     uid = md5(random()::text || id::text);
 
+-- 本番で有効なメール配信停止用のキーを持ち込まないよう、ローカル専用の値へ置き換える。
+UPDATE email_notifications
+SET unsubscription_key = 'masked-unsubscribe-' || id;
+
 -- 課金データを削除する。usersが外部キーを持つためTRUNCATEではなくDELETE
 -- を使う (リンクは上でNULL済みなので削除できる)。stripe_webhook_eventsは独立
 -- しているためTRUNCATEしてよい。
@@ -62,5 +66,18 @@ TRUNCATE stripe_webhook_events;
 
 -- 一時的な認証データ (ワンタイムコードやトークン) を削除する。
 TRUNCATE email_confirmations, sign_up_codes, sign_in_codes, password_reset_tokens;
+
+-- 二段階認証の秘密鍵とリカバリーコードも消す。導入前のバックアップでは
+-- テーブルが無いため、存在するものだけを対象にする。
+DO $$
+BEGIN
+  IF to_regclass('public.user_two_factor_recovery_codes') IS NOT NULL THEN
+    EXECUTE 'TRUNCATE public.user_two_factor_recovery_codes';
+  END IF;
+  IF to_regclass('public.user_two_factor_auths') IS NOT NULL THEN
+    EXECUTE 'TRUNCATE public.user_two_factor_auths';
+  END IF;
+END;
+$$;
 
 COMMIT;
