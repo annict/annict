@@ -28,36 +28,44 @@ class ActivityGroup < ApplicationRecord
   end
 
   def self.load_items(activity_groups, limit)
-    all_activities = Activity.where(activity_group: activity_groups.pluck(:id))
-    all_activities_by_activity_group_id = all_activities.group_by(&:activity_group_id)
-    all_activities_by_trackable_type = all_activities.group_by(&:trackable_type)
-    all_statuses = Status
+    activities = Activity.where(activity_group_id: activity_groups.map(&:id))
+    if limit == :first
+      # 数千件のアクティビティを持つグループでも読み込む件数がグループの数で収まるよう、
+      # 各グループの最新のアクティビティだけを読み込む。
+      activities = activities
+        .select("DISTINCT ON (activities.activity_group_id) activities.*")
+        .order(:activity_group_id, created_at: :desc, id: :desc)
+    end
+    activities = activities.to_a
+
+    trackable_ids_by_type = activities
+      .group_by { |activity| activity.trackable_type.to_s }
+      .transform_values { |grouped_activities| grouped_activities.map(&:trackable_id) }
+    statuses_by_id = Status
       .eager_load(work: :work_image)
-      .where(id: all_activities_by_trackable_type["Status"]&.pluck(:trackable_id))
-      .order(created_at: :desc)
-    all_episode_records = EpisodeRecord.where(id: all_activities_by_trackable_type["EpisodeRecord"]&.pluck(:trackable_id))
-    work_record_ids = (all_activities_by_trackable_type["WorkRecord"]&.pluck(:trackable_id).presence || []) +
-      (all_activities_by_trackable_type["WorkRecord"]&.pluck(:trackable_id).presence || [])
-    all_work_records = WorkRecord.where(id: work_record_ids)
-    all_records = Record
+      .where(id: trackable_ids_by_type.fetch("Status", []))
+      .index_by(&:id)
+    episode_records_by_id = EpisodeRecord.where(id: trackable_ids_by_type.fetch("EpisodeRecord", [])).index_by(&:id)
+    work_records_by_id = WorkRecord.where(id: trackable_ids_by_type.fetch("WorkRecord", [])).index_by(&:id)
+    records_by_id = Record
       .preload(:user, :work_record, work: :work_image, episode_record: [:episode])
-      .where(id: all_episode_records.pluck(:record_id) + all_work_records.pluck(:record_id))
-      .order(created_at: :desc)
+      .where(id: episode_records_by_id.values.map(&:record_id) + work_records_by_id.values.map(&:record_id))
+      .index_by(&:id)
+
+    activities_by_activity_group_id = activities.group_by(&:activity_group_id)
 
     activity_groups.index_with do |activity_group|
-      activities = all_activities_by_activity_group_id[activity_group.id]
-      trackable_type = activities.first.trackable_type
-
-      items = case trackable_type
-      when "Status"
-        all_statuses.find_all { |s| activities.pluck(:trackable_id).include?(s.id) }
-      when "EpisodeRecord"
-        episode_records = all_episode_records.find_all { |er| activities.pluck(:trackable_id).include?(er.id) }
-        all_records.find_all { |r| episode_records.pluck(:record_id).include?(r.id) }
-      when "AnimeRecord", "WorkRecord"
-        work_records = all_work_records.find_all { |ar| activities.pluck(:trackable_id).include?(ar.id) }
-        all_records.find_all { |r| work_records.pluck(:record_id).include?(r.id) }
+      items = activities_by_activity_group_id.fetch(activity_group.id, []).filter_map do |activity|
+        case activity.trackable_type.to_s
+        when "Status"
+          statuses_by_id[activity.trackable_id]
+        when "EpisodeRecord"
+          records_by_id[episode_records_by_id[activity.trackable_id]&.record_id]
+        when "WorkRecord"
+          records_by_id[work_records_by_id[activity.trackable_id]&.record_id]
+        end
       end
+      items = items.sort_by { |item| [item.created_at, item.id] }.reverse
 
       case limit
       when :first
