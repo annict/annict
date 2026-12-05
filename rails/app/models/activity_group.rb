@@ -41,6 +41,7 @@ class ActivityGroup < ApplicationRecord
         .where("statuses.id IS NOT NULL OR records.id IS NOT NULL")
         .select("DISTINCT ON (activities.activity_group_id) activities.*")
         .order(:activity_group_id)
+        # statuses.created_atはtimestamptz、records.created_atはUTCで保存したtimestampのため、型をそろえて比べる。
         .order(Arel.sql(<<~SQL.squish))
           COALESCE(statuses.created_at, records.created_at AT TIME ZONE 'UTC') DESC,
           COALESCE(statuses.id, records.id) DESC,
